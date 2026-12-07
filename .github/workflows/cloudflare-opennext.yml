@@ -58,13 +58,43 @@ jobs:
 
       - name: Bundle-check the Worker without deploying
         working-directory: apps/frontend
-        run: pnpm exec wrangler deploy --dry-run
+        run: |
+          pnpm exec wrangler deploy --dry-run --outdir .wrangler-bundle
+          echo "Worker bundle output size:"
+          du -sh .wrangler-bundle
+          echo "Largest generated bundle files:"
+          find .wrangler-bundle -type f -printf '%s %p\\n' | sort -nr | head -20
+
+      - name: Smoke-test the Worker locally
+        working-directory: apps/frontend
+        run: |
+          pnpm exec wrangler dev --local --ip 127.0.0.1 --port 8787 > /tmp/buzzly-wrangler-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 45); do
+            STATUS=$(curl --silent --output /tmp/buzzly-login-response.html --write-out '%{http_code}' http://127.0.0.1:8787/auth/login || true)
+            if [ "$STATUS" = "200" ] || [ "$STATUS" = "307" ] || [ "$STATUS" = "308" ]; then
+              echo "Local Worker smoke test passed: /auth/login returned HTTP $STATUS"
+              exit 0
+            fi
+            if ! kill -0 "$PREVIEW_PID" 2>/dev/null; then
+              cat /tmp/buzzly-wrangler-preview.log
+              exit 1
+            fi
+            sleep 2
+          done
+          cat /tmp/buzzly-wrangler-preview.log
+          echo "Local Worker did not return a healthy response for /auth/login (last HTTP status: $STATUS)"
+          exit 1
 
       - name: Upload Cloudflare build output
-        if: always() && hashFiles('apps/frontend/.open-next/worker.js') != ''
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: buzzly-cloudflare-worker-preview
-          path: apps/frontend/.open-next/
+          path: |
+            apps/frontend/.open-next/
+            apps/frontend/.wrangler-bundle/
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
