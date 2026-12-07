@@ -8,6 +8,7 @@ on:
 
 jobs:
   build:
+    if: github.ref_name != 'cloudflare/opennext-test' && github.head_ref != 'cloudflare/opennext-test'
     # private copies may run on a runner of their own; public ones and forks never do
     runs-on: ${{ github.event.repository.private && vars.RUNNER || 'ubuntu-latest' }}
 
