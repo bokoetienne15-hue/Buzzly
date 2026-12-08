@@ -88,6 +88,12 @@ export async function proxy(request: NextRequest) {
     return response;
   }
 
+  // Public Buzzly homepage: signed-out visitors should see the marketing page.
+  // Signed-in visitors continue through the existing dashboard redirect below.
+  if (nextUrl.pathname === '/' && !authCookie) {
+    return topResponse;
+  }
+
   if (
     nextUrl.pathname.startsWith('/auth/register') &&
     process.env.DISABLE_REGISTRATION === 'true'

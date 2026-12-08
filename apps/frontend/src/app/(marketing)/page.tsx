@@ -132,15 +132,25 @@ export default function MarketingHome() {
     const saved = window.localStorage.getItem('buzzly-language') as Language | null;
     if (saved && saved in copy) {
       setLanguage(saved);
+      document.documentElement.lang = saved;
       return;
     }
-    const detected = (navigator.languages?.[0] || navigator.language || 'en').slice(0, 2).toLowerCase();
-    setLanguage(detected in copy ? (detected as Language) : 'en');
+    const preferences = navigator.languages?.length
+      ? navigator.languages
+      : [navigator.language || 'en'];
+    const detected =
+      preferences
+        .map((preference) => preference.slice(0, 2).toLowerCase())
+        .find((preference): preference is Language => preference in copy) ||
+      'en';
+    setLanguage(detected);
+    document.documentElement.lang = detected;
   }, []);
 
   const t = copy[language];
   const changeLanguage = (next: Language) => {
     setLanguage(next);
+    document.documentElement.lang = next;
     window.localStorage.setItem('buzzly-language', next);
     setMenuOpen(false);
   };
