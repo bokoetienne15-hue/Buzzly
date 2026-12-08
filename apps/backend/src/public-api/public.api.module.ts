@@ -15,7 +15,7 @@ import { SuperAdminGuard } from '@gitroom/backend/services/auth/super.admin.guar
 const authenticatedController = [PublicIntegrationsController];
 @Module({
   imports: [UploadModule],
-  controllers: process.env.MCP_ONLY ? [] : [...authenticatedController],
+  controllers: [...authenticatedController],
   providers: [
     AuthService,
     StripeService,
