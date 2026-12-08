@@ -18,7 +18,6 @@ import { SubscriptionExceptionFilter } from '@gitroom/backend/services/auth/perm
 import { PostValidationExceptionFilter } from '@gitroom/backend/api/routes/posts.validation.exception';
 import { HttpExceptionFilter } from '@gitroom/nestjs-libraries/services/exception.filter';
 import { ConfigurationChecker } from '@gitroom/helpers/configuration/configuration.checker';
-import { startMcp } from '@gitroom/nestjs-libraries/chat/start.mcp';
 
 async function start() {
   const app = await NestFactory.create(AppModule, {
@@ -33,13 +32,11 @@ async function start() {
         'impersonate',
         'x-postiz-org',
         'x-postiz-include-deleted',
-        'x-copilotkit-runtime-client-gql-version',
       ],
       exposedHeaders: [
         'reload',
         'onboarding',
         'activate',
-        'x-copilotkit-runtime-client-gql-version',
         ...(process.env.NOT_SECURED ? ['auth', 'showorg', 'impersonate'] : []),
       ],
       origin: [
@@ -59,26 +56,13 @@ async function start() {
     },
   });
 
-  await startMcp(app);
-
   app.useGlobalPipes(
     new ValidationPipe({
       transform: true,
     })
   );
 
-  // CopilotKit only looks for "application/json" anywhere in the content
-  // type, so text/plain;application/json would reach the agent from any site
-  // as a simple request: the visitor's cookie, no CORS preflight. A real JSON
-  // content type makes the browser ask CORS first
-  app.use('/copilot/{*splat}', (req: any, res: any, next: any) => {
-    if (req.method === 'POST' && !req.is('application/json')) {
-      return res.status(415).json({ message: 'Expected application/json' });
-    }
-    next();
-  });
-
-  app.use(['/copilot/{*splat}', '/posts'], (req: any, res: any, next: any) => {
+  app.use('/posts', (req: any, res: any, next: any) => {
     json({ limit: '50mb' })(req, res, next);
   });
 
