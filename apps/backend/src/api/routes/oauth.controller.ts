@@ -122,16 +122,6 @@ export class OAuthController {
     );
   }
 
-  @Get('/userinfo')
-  async userinfo(@Headers('authorization') authorization?: string) {
-    return this._oauthService.getUserInfo(authorization);
-  }
-
-  @Post('/userinfo')
-  async userinfoPost(@Headers('authorization') authorization?: string) {
-    return this._oauthService.getUserInfo(authorization);
-  }
-
   // Public (HubSpot sends the person here after they install the HubSpot app)
   // and capped per IP, since every attempt sends a request to HubSpot
   @UseGuards(ThrottlerRealIpGuard)
