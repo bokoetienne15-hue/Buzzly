@@ -18,7 +18,6 @@ import {
   useFormContext,
 } from 'react-hook-form';
 import { Input } from '@gitroom/react/form/input';
-import { CopilotTextarea } from '@copilotkit/react-textarea';
 import clsx from 'clsx';
 import { string, object } from 'yup';
 import { yupResolver } from '@hookform/resolvers/yup';
@@ -41,26 +40,15 @@ export const TextArea: FC<{
   const value = form.watch(props.name);
   return (
     <>
-      <textarea className="hidden" {...all}></textarea>
-      <CopilotTextarea
-        disableBranding={true}
+      <textarea
+        {...all}
+        value={value || ''}
         placeholder={props.placeHolder}
-        value={value}
         className={clsx(
-          '!min-h-40 !max-h-80 p-[24px] overflow-hidden bg-customColor2 outline-none rounded-[4px] border-fifth border'
+          'w-full !min-h-40 !max-h-80 p-[24px] overflow-y-auto bg-customColor2 outline-none rounded-[4px] border-fifth border'
         )}
-        onChange={(e) => {
-          onChange({
-            target: {
-              name: props.name,
-              value: e.target.value,
-            },
-          });
-        }}
-        autosuggestionsConfig={{
-          textareaPurpose: `Assist me in writing social media posts.`,
-          chatApiConfigs: {},
-        }}
+        onChange={onChange}
+        onBlur={onBlur}
       />
       <div className="text-red-400 text-[12px]">
         {form?.formState?.errors?.[props.name]?.message as string}

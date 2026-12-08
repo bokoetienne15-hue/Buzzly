@@ -75,6 +75,32 @@ Clips must not overlap. Write the title and the post in this language, whatever 
     return clips;
   }
 
+  async generateAutopostContent(content: string) {
+    const AutopostContent = z.object({
+      socialMediaPostContent: z.string().max(100),
+    });
+
+    const parsed = await openai.chat.completions.parse({
+      model: 'gpt-6.2-sol',
+      reasoning_effort: 'low',
+      messages: [
+        {
+          role: 'system',
+          content: `Turn the source content into one concise social media post.
+Keep it under 100 characters, use natural line breaks between sentences,
+do not add hashtags, and use emojis only when they fit.`,
+        },
+        {
+          role: 'user',
+          content,
+        },
+      ],
+      response_format: zodResponseFormat(AutopostContent, 'autopostContent'),
+    });
+
+    return parsed.choices[0].message.parsed?.socialMediaPostContent || '';
+  }
+
   async generateImage(prompt: string, isVertical = false) {
     // gpt-image models always return base64 (b64_json) and do not accept the
     // `response_format` parameter, unlike the deprecated dall-e-3.
