@@ -54,9 +54,7 @@ import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
     DatabaseModule,
     ApiModule,
     PublicApiModule,
-    AgentModule,
     ThrottlerModule,
-    ChatModule,
   ],
 })
 export class AppModule {}
