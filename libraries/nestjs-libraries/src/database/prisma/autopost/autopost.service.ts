@@ -113,7 +113,10 @@ export class AutopostService {
     return data;
   }
 
-  async loadXML(url: string): Promise<\n    | { success: true; date: any; url: string; description: string }\n    | { success: false }\n  > {
+  async loadXML(url: string): Promise<
+    | { success: true; date: any; url: string; description: string }
+    | { success: false }
+  > {
     try {
       // fetched through the SSRF guard (every redirect hop is checked), only
       // the parsing is left to rss-parser
