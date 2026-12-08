@@ -66,7 +66,7 @@ jobs:
           node <<'NODE'
           const fs = require('node:fs');
           const log = fs.readFileSync('/tmp/buzzly-wrangler-dry-run.log', 'utf8');
-          const match = log.match(/Total Upload:\\s*([0-9.]+)\\s*KiB/i);
+          const match = log.match(/Total Upload:\s*([0-9.]+)\s*KiB/i);
           if (!match) {
             console.error('::error::Wrangler dry-run did not report Total Upload; refusing deployment.');
             process.exit(1);
