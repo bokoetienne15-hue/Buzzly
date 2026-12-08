@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AutopostRepository } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.repository';
 import { AutopostDto } from '@gitroom/nestjs-libraries/dtos/autopost/autopost.dto';
 import dayjs from 'dayjs';
-import { AutoPost, Integration } from '@prisma/client';
+import { AutoPost } from '@prisma/client';
 import striptags from 'striptags';
 import { JSDOM } from 'jsdom';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
@@ -155,10 +155,15 @@ export class AutopostService {
         { pubDate: dayjs().subtract(100, 'years') }
       );
 
+      const latestUrl = findLast?.link;
+      if (!latestUrl) {
+        return { success: false };
+      }
+
       return {
         success: true,
         date: findLast.pubDate,
-        url: findLast.link,
+        url: latestUrl,
         description: striptags(
           findLast?.['content:encoded'] ||
             findLast?.content ||
