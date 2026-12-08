@@ -55,5 +55,33 @@ jobs:
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
 
-      - name: Build and deploy to Cloudflare
-        run: pnpm --filter postiz-frontend run cf:deploy
+      - name: Build OpenNext bundle
+        run: pnpm --filter postiz-frontend run cf:build
+
+      - name: Diagnose oversized Worker bundle
+        shell: bash
+        run: |
+          META="$(find apps/frontend/.open-next -name 'handler.mjs.meta.json' -print -quit)"
+          if [ -z "$META" ]; then
+            echo "::error::OpenNext handler metafile not found"
+            find apps/frontend/.open-next -maxdepth 5 -type f | head -80
+            exit 1
+          fi
+          echo "Metafile: $META"
+          node - "$META" <<'NODE'
+          const fs = require('node:fs');
+          const meta = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const outputs = Object.entries(meta.outputs || {});
+          const handler = outputs.find(([name]) => name.endsWith('/handler.mjs')) || outputs.sort((a,b) => (b[1].bytes || 0) - (a[1].bytes || 0))[0];
+          if (!handler) throw new Error('No outputs found in esbuild metafile');
+          console.log('Largest output:', handler[0], 'bytes:', handler[1].bytes);
+          const inputs = Object.entries(handler[1].inputs || {})
+            .map(([name, info]) => ({ name, bytes: info.bytesInOutput || 0 }))
+            .sort((a,b) => b.bytes - a.bytes)
+            .slice(0, 40);
+          console.log('Largest contributing inputs:');
+          for (const item of inputs) console.log(String(item.bytes).padStart(12), item.name);
+          NODE
+
+      - name: Deploy to Cloudflare
+        run: pnpm --filter postiz-frontend exec opennextjs-cloudflare deploy
