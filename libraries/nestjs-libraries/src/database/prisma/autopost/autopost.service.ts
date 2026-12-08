@@ -20,13 +20,13 @@ import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/s
 const parser = new Parser();
 
 interface WorkflowChannelsState {
-  integrations: Integration[];
+  integrations: Awaited<ReturnType<IntegrationService['getIntegrationsList']>>;
   body: AutoPost;
   description: string;
   image: string;
   id: string;
   load: {
-    date: string;
+    date: any;
     url: string;
     description: string;
   };
@@ -113,7 +113,7 @@ export class AutopostService {
     return data;
   }
 
-  async loadXML(url: string) {
+  async loadXML(url: string): Promise<\n    | { success: true; date: any; url: string; description: string }\n    | { success: false }\n  > {
     try {
       // fetched through the SSRF guard (every redirect hop is checked), only
       // the parsing is left to rss-parser
@@ -289,7 +289,7 @@ export class AutopostService {
     }
 
     const load = await this.loadXML(getPost.url);
-    if (!load.success || load.url === getPost.lastUrl) {
+    if (!load.success || !load.url || load.url === getPost.lastUrl) {
       return;
     }
 
