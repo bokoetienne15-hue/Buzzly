@@ -2,23 +2,14 @@ import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { OAuthRepository } from '@gitroom/nestjs-libraries/database/prisma/oauth/oauth.repository';
 import { CreateOAuthAppDto } from '@gitroom/nestjs-libraries/dtos/oauth/create-oauth-app.dto';
 import { UpdateOAuthAppDto } from '@gitroom/nestjs-libraries/dtos/oauth/update-oauth-app.dto';
-import { RegisterClientDto } from '@gitroom/nestjs-libraries/dtos/oauth/register-client.dto';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
-import { extractBearerToken } from '@gitroom/nestjs-libraries/chat/oauth-types';
 import { createHash } from 'crypto';
 import { OAuthApp } from '@prisma/client';
-import type { SelfHostedInstance } from '@gitroom/nestjs-libraries/chat/mcp.relay.service';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 
-const openAiOAuthClientId = () =>
-  process.env.OPENAI_OAUTH_CLIENT_ID?.trim();
-
-const enableOidcEmailClaims = () => Boolean(openAiOAuthClientId());
-
-// The static app HubSpot agents connect with (created under Settings >
-// Developers). HubSpot's MCP connector sends no client secret and requires a
-// refresh token, see isPublicClient and refreshFields
+// The static OAuth client used by the HubSpot integration. It authenticates
+// with PKCE and requires a refresh token, see isPublicClient and refreshFields
 const hubspotOAuthClientId = () =>
   process.env.HUBSPOT_OAUTH_CLIENT_ID?.trim();
 
@@ -50,18 +41,8 @@ export const hubspotInstallUrl = () => {
 };
 
 // Postiz Cloud only, a self-hosted install has nothing to relay to
-export const selfHostedRelayEnabled = () =>
-  process.env.MCP_SELF_HOSTED_RELAY === 'true';
-
 // Verified-domain match: exact host or a subdomain of it (spoof-safe, the
 // leading dot means evilclaude.ai and claude.ai.evil.com are both rejected)
-const isVerifiedHost = (host: string, verifiedDomains: string[]) =>
-  verifiedDomains.some(
-    (domain) => host === domain || host.endsWith('.' + domain)
-  );
-
-// A static app's redirectUrl is a web address; anything else (javascript:,
-// data:) would run in our origin when the consent screen navigates to it
 const isWebUrl = (url: string) => {
   try {
     return ['http:', 'https:'].includes(new URL(url).protocol);
@@ -69,8 +50,6 @@ const isWebUrl = (url: string) => {
     return false;
   }
 };
-
-type EmailClaimsApp = Pick<OAuthApp, 'clientId' | 'dynamic' | 'redirectUris'>;
 
 // Schemes a browser would execute instead of navigating away from the
 // consent screen, so they can never be a redirect_uri
@@ -165,210 +144,8 @@ export class OAuthService {
     return { clientSecret: newSecret };
   }
 
-  // Domains allowed to receive DCR redirect_uris, from the
-  // DCR_VERIFIED_DOMAINS env (comma separated). An empty list
-  // means open registration (self-hosted default)
-  private verifiedDomainList() {
-    return (process.env.DCR_VERIFIED_DOMAINS || '')
-      .split(',')
-      .map((domain) => domain.trim().toLowerCase())
-      .filter(Boolean);
-  }
-
-  async registerDynamicClient(dto: RegisterClientDto) {
-    const redirectUris = dto.redirect_uris.map((uri) => uri.trim());
-    const verifiedDomains = this.verifiedDomainList();
-    for (const uri of redirectUris) {
-      let parsed: URL;
-      try {
-        parsed = new URL(uri);
-      } catch {
-        throw new HttpException(
-          { error: 'invalid_redirect_uri', error_description: `Invalid redirect_uri: ${uri}` },
-          HttpStatus.BAD_REQUEST
-        );
-      }
-
-      // The consent screen navigates to the redirect_uri, so schemes the
-      // browser would execute in our origin can never be a callback
-      if (browserSchemes.includes(parsed.protocol)) {
-        throw new HttpException(
-          { error: 'invalid_redirect_uri', error_description: `redirect_uri scheme "${parsed.protocol}" is not allowed` },
-          HttpStatus.BAD_REQUEST
-        );
-      }
-
-      const isLoopback =
-        parsed.protocol === 'http:' &&
-        ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-      // Private-use schemes (RFC 8252 §7.1), e.g.
-      // cursor://anysphere.cursor-mcp/oauth/callback
-      const isPrivateScheme = !['http:', 'https:'].includes(parsed.protocol);
-      if (parsed.protocol === 'http:' && !isLoopback) {
-        throw new HttpException(
-          { error: 'invalid_redirect_uri', error_description: 'redirect_uris must use https or a private-use scheme (http is allowed for loopback only)' },
-          HttpStatus.BAD_REQUEST
-        );
-      }
-
-      // Loopback and private-use callbacks never leave the user's machine
-      // (native clients like Cursor, Grok and Claude Code), so only web
-      // callbacks are held to the verified domain list
-      if (isLoopback || isPrivateScheme || !verifiedDomains.length) {
-        continue;
-      }
-
-      const host = parsed.hostname.toLowerCase();
-      if (!isVerifiedHost(host, verifiedDomains)) {
-        throw new HttpException(
-          {
-            error: 'invalid_redirect_uri',
-            error_description: `redirect_uri host "${host}" is not a verified domain`,
-          },
-          HttpStatus.BAD_REQUEST
-        );
-      }
-    }
-
-    if (dto.grant_types?.length && !dto.grant_types.includes('authorization_code')) {
-      throw new HttpException(
-        { error: 'invalid_client_metadata', error_description: 'Only the authorization_code grant type is supported' },
-        HttpStatus.BAD_REQUEST
-      );
-    }
-
-    // Registration happens before consent, so abandoned flows leave orphan
-    // clients behind; opportunistically prune the ones nobody ever authorized
-    this._oauthRepository
-      .deleteStaleDynamicApps(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))
-      .catch(() => {});
-
-    const isPublicClient = dto.token_endpoint_auth_method === 'none';
-    // The token endpoint accepts the secret from either place; the stored
-    // method only mirrors back what the client asked for
-    const tokenEndpointAuthMethod = isPublicClient
-      ? 'none'
-      : dto.token_endpoint_auth_method === 'client_secret_basic'
-      ? 'client_secret_basic'
-      : 'client_secret_post';
-    const clientId = 'pcd_' + makeSecureId(32);
-    const clientSecret = isPublicClient ? undefined : 'pcs_' + makeSecureId(48);
-
-    const app = await this._oauthRepository.createDynamicApp({
-      name: dto.client_name?.trim().slice(0, 100) || 'MCP Client',
-      redirectUrl: redirectUris[0],
-      redirectUris: JSON.stringify(redirectUris),
-      clientId,
-      clientSecret: clientSecret && AuthService.fixedEncryption(clientSecret),
-      tokenEndpointAuthMethod,
-    });
-
-    return {
-      client_id: clientId,
-      ...(clientSecret ? { client_secret: clientSecret, client_secret_expires_at: 0 } : {}),
-      client_id_issued_at: Math.floor(app.createdAt.getTime() / 1000),
-      client_name: app.name,
-      redirect_uris: redirectUris,
-      token_endpoint_auth_method: tokenEndpointAuthMethod,
-      grant_types: ['authorization_code'],
-      response_types: ['code'],
-      scope: 'mcp:read mcp:write',
-    };
-  }
-
-  // Email claims (openid/email scope + userinfo) go to the static ChatGPT app
-  // and to dynamically registered clients whose web callbacks all live on a
-  // verified domain (DCR_VERIFIED_DOMAINS). Everything else, including every
-  // dynamic client on a self-hosted install with no verified domains, only
-  // gets the mcp scopes
-  private allowsEmailClaims(app: EmailClaimsApp) {
-    if (!enableOidcEmailClaims()) {
-      return false;
-    }
-    if (app.clientId === openAiOAuthClientId()) {
-      return true;
-    }
-    if (!app.dynamic) {
-      return false;
-    }
-
-    const verifiedDomains = this.verifiedDomainList();
-    if (!verifiedDomains.length) {
-      return false;
-    }
-
-    const webHosts: string[] = [];
-    for (const uri of JSON.parse(app.redirectUris || '[]') as string[]) {
-      try {
-        const parsed = new URL(uri);
-        if (parsed.protocol === 'https:') {
-          webHosts.push(parsed.hostname.toLowerCase());
-        }
-      } catch {
-        return false;
-      }
-    }
-
-    return (
-      webHosts.length > 0 &&
-      webHosts.every((host) => isVerifiedHost(host, verifiedDomains))
-    );
-  }
-
-  private grantedScope(app: EmailClaimsApp) {
-    return [
-      ...(this.allowsEmailClaims(app) ? ['openid', 'email'] : []),
-      'mcp:read',
-      'mcp:write',
-    ].join(' ');
-  }
-
-  // Only MCP connections can be relayed to an instance: dynamically registered
-  // clients (registration is only advertised to MCP clients), the ChatGPT app,
-  // or a client asking for one of the /mcp-oauth resources (RFC 8707). Apps
-  // that use Postiz OAuth for the public API never get the option, a relayed
-  // token doesn't work there
-  allowsSelfHosted(
-    app: Pick<OAuthApp, 'clientId' | 'dynamic'>,
-    resource?: string
-  ) {
-    if (!selfHostedRelayEnabled()) {
-      return false;
-    }
-    if (app.dynamic || app.clientId === openAiOAuthClientId()) {
-      return true;
-    }
-    try {
-      return !!resource && new URL(resource).pathname.startsWith('/mcp-oauth');
-    } catch {
-      return false;
-    }
-  }
-
-  // The ChatGPT app reads the email from userinfo; a self-hosted connection
-  // has no cloud user to take it from, so the consent screen asks for one
-  selfHostedRequiresEmail(app: Pick<OAuthApp, 'clientId'>) {
-    return enableOidcEmailClaims() && app.clientId === openAiOAuthClientId();
-  }
-
-  // On top of validateAuthorizationRequest, for a self-hosted connection
-  validateSelfHostedRequest(
-    app: Pick<OAuthApp, 'clientId' | 'dynamic'>,
-    options: { resource?: string; email?: string }
-  ) {
-    if (!this.allowsSelfHosted(app, options.resource)) {
-      throw new HttpException(
-        'This application can not connect to a self-hosted instance',
-        HttpStatus.BAD_REQUEST
-      );
-    }
-
-    if (!options.email && this.selfHostedRequiresEmail(app)) {
-      throw new HttpException(
-        'Enter your email address',
-        HttpStatus.BAD_REQUEST
-      );
-    }
+  private grantedScope(_app: Pick<OAuthApp, 'clientId'>) {
+    return 'api:read api:write';
   }
 
   async validateAuthorizationRequest(
@@ -424,8 +201,8 @@ export class OAuthService {
   }
 
   // Clients that authenticate with PKCE instead of a client secret: dynamic
-  // registrations with token_endpoint_auth_method=none, and HubSpot, whose
-  // MCP connector only takes a client id
+  // registrations with token_endpoint_auth_method=none, and HubSpot's public
+  // OAuth client.
   private isPublicClient(
     app: Pick<OAuthApp, 'clientId' | 'dynamic' | 'tokenEndpointAuthMethod'>
   ) {
@@ -487,40 +264,6 @@ export class OAuthService {
     return code;
   }
 
-  async createSelfHostedAuthorizationCode(
-    oauthAppId: string,
-    instance: SelfHostedInstance & { email?: string },
-    pkce?: {
-      codeChallenge?: string;
-      codeChallengeMethod?: string;
-      redirectUri?: string;
-    }
-  ) {
-    this._oauthRepository
-      .deleteAbandonedSelfHostedAuthorizations(
-        new Date(Date.now() - 24 * 60 * 60 * 1000)
-      )
-      .catch(() => {});
-
-    // The prefix sends the code to the self-hosted table at the token
-    // endpoint (regular codes use the same alphabet, without an underscore)
-    const code = 'psc_' + makeSecureId(32);
-
-    await this._oauthRepository.createSelfHostedAuthorization({
-      oauthAppId,
-      mcpUrl: instance.mcpUrl,
-      apiKey: AuthService.fixedEncryption(instance.apiKey),
-      email: instance.email,
-      authorizationCode: AuthService.fixedEncryption(code),
-      codeExpiresAt: new Date(Date.now() + 10 * 60 * 1000),
-      codeChallenge: pkce?.codeChallenge,
-      codeChallengeMethod: pkce?.codeChallengeMethod,
-      redirectUri: pkce?.redirectUri,
-    });
-
-    return code;
-  }
-
   async exchangeCodeForToken(
     code: string,
     clientId: string,
@@ -537,15 +280,6 @@ export class OAuthService {
     }
 
     this.verifyClientSecret(app, clientSecret);
-
-    if (code.startsWith('psc_')) {
-      return this.exchangeSelfHostedCodeForToken(
-        app,
-        code,
-        codeVerifier,
-        redirectUri
-      );
-    }
 
     const encryptedCode = AuthService.fixedEncryption(code);
     const auth = await this._oauthRepository.findByCode(encryptedCode);
@@ -578,8 +312,7 @@ export class OAuthService {
     };
   }
 
-  // Expiry, PKCE and redirect_uri checks of an authorization code, shared by
-  // cloud and self-hosted authorizations
+  // Expiry, PKCE and redirect_uri checks of an authorization code
   private verifyCodeGrant(
     auth: {
       codeExpiresAt: Date | null;
@@ -618,40 +351,6 @@ export class OAuthService {
         HttpStatus.BAD_REQUEST
       );
     }
-  }
-
-  // A self-hosted connection has no organization (or payment) to return,
-  // only the token
-  private async exchangeSelfHostedCodeForToken(
-    app: OAuthApp,
-    code: string,
-    codeVerifier?: string,
-    redirectUri?: string
-  ) {
-    const auth = await this._oauthRepository.findSelfHostedByCode(
-      AuthService.fixedEncryption(code)
-    );
-    if (!auth || auth.oauthAppId !== app.id) {
-      throw new HttpException(
-        { error: 'invalid_grant' },
-        HttpStatus.BAD_REQUEST
-      );
-    }
-
-    this.verifyCodeGrant(auth, codeVerifier, redirectUri);
-
-    const token = 'psh_' + makeSecureId(40);
-    await this._oauthRepository.exchangeSelfHostedCodeForToken(
-      auth.id,
-      AuthService.fixedEncryption(token)
-    );
-
-    return {
-      access_token: token,
-      token_type: 'bearer',
-      scope: this.grantedScope(app),
-      ...this.refreshFields(app, token),
-    };
   }
 
   // Public clients authenticate with PKCE, every other app with its secret
@@ -726,13 +425,8 @@ export class OAuthService {
       );
     }
 
-    // a self-hosted connection only works while the relay is on
     const encryptedToken = AuthService.fixedEncryption(refreshToken);
-    const authorization = refreshToken.startsWith('psh_')
-      ? selfHostedRelayEnabled()
-        ? await this._oauthRepository.findSelfHostedByAccessToken(encryptedToken)
-        : null
-      : await this._oauthRepository.findByAccessToken(encryptedToken);
+    const authorization = await this._oauthRepository.findByAccessToken(encryptedToken);
     if (!authorization || authorization.oauthAppId !== app.id) {
       throw new HttpException(
         { error: 'invalid_grant' },
@@ -793,118 +487,9 @@ export class OAuthService {
     await response.body?.cancel();
   }
 
-  // null when the relay is off or the token is unknown or revoked
-  async getSelfHostedByAccessToken(token: string) {
-    if (!selfHostedRelayEnabled()) {
-      return null;
-    }
-
-    const authorization =
-      await this._oauthRepository.findSelfHostedByAccessToken(
-        AuthService.fixedEncryption(token)
-      );
-    if (!authorization) {
-      return null;
-    }
-
-    return {
-      id: authorization.id,
-      mcpUrl: authorization.mcpUrl,
-      apiKey: AuthService.fixedDecryption(authorization.apiKey),
-    };
-  }
-
-  deleteSelfHostedAuthorization(id: string) {
-    return this._oauthRepository.deleteSelfHostedAuthorization(id);
-  }
-
   async getOrgByOAuthToken(token: string) {
     const encrypted = AuthService.fixedEncryption(token);
     return this._oauthRepository.findByAccessToken(encrypted);
-  }
-
-  async getUserInfo(authorization?: string) {
-    if (!enableOidcEmailClaims()) {
-      throw new HttpException(
-        {
-          error: 'not_found',
-          error_description: 'OIDC email claims are not enabled',
-        },
-        HttpStatus.NOT_FOUND
-      );
-    }
-
-    const token = extractBearerToken(authorization);
-    if (!token) {
-      throw new HttpException(
-        { error: 'invalid_token', error_description: 'Bearer token required' },
-        HttpStatus.UNAUTHORIZED
-      );
-    }
-
-    if (token.startsWith('psh_')) {
-      return this.getSelfHostedUserInfo(token);
-    }
-
-    const authorizationRecord = await this.getOrgByOAuthToken(token);
-    if (!authorizationRecord) {
-      throw new HttpException(
-        { error: 'invalid_token', error_description: 'Token is invalid or revoked' },
-        HttpStatus.UNAUTHORIZED
-      );
-    }
-
-    if (!this.allowsEmailClaims(authorizationRecord.oauthApp)) {
-      throw new HttpException(
-        {
-          error: 'insufficient_scope',
-          error_description:
-            'This OAuth client is not authorized to access email claims',
-        },
-        HttpStatus.FORBIDDEN
-      );
-    }
-
-    const { user } = authorizationRecord;
-    return {
-      sub: user.id,
-      email: user.email,
-      email_verified: user.activated,
-    };
-  }
-
-  // A self-hosted connection has no cloud user: the subject is the connection
-  // and the email is the one typed on the consent screen, which nobody verified
-  private async getSelfHostedUserInfo(token: string) {
-    const selfHosted = selfHostedRelayEnabled()
-      ? await this._oauthRepository.findSelfHostedUserInfo(
-          AuthService.fixedEncryption(token)
-        )
-      : null;
-    if (!selfHosted) {
-      throw new HttpException(
-        { error: 'invalid_token', error_description: 'Token is invalid or revoked' },
-        HttpStatus.UNAUTHORIZED
-      );
-    }
-
-    if (!this.allowsEmailClaims(selfHosted.oauthApp)) {
-      throw new HttpException(
-        {
-          error: 'insufficient_scope',
-          error_description:
-            'This OAuth client is not authorized to access email claims',
-        },
-        HttpStatus.FORBIDDEN
-      );
-    }
-
-    return {
-      sub: selfHosted.id,
-      ...(selfHosted.email
-        ? { email: selfHosted.email, email_verified: false }
-        : {}),
-    };
   }
 
   async getApprovedApps(userId: string) {

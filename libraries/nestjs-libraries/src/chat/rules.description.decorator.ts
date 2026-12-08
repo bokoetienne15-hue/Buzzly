@@ -2,7 +2,7 @@ import 'reflect-metadata';
 
 export function Rules(description: string) {
   return function (target: any) {
-    // Define metadata on the class prototype (so it can be retrieved from the class)
+    // Keep provider metadata used by social integrations without restoring AI chat or agent runtime.
     Reflect.defineMetadata(
       'custom:rules:description',
       description,

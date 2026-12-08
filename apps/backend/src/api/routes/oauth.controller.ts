@@ -21,29 +21,33 @@ import { User, Organization } from '@prisma/client';
 import {
   AuthorizeOAuthQueryDto,
   ApproveOAuthDto,
-  AuthorizeSelfHostedDto,
 } from '@gitroom/nestjs-libraries/dtos/oauth/authorize-oauth.dto';
 import { TokenExchangeDto } from '@gitroom/nestjs-libraries/dtos/oauth/token-exchange.dto';
-import { RegisterClientDto } from '@gitroom/nestjs-libraries/dtos/oauth/register-client.dto';
 import { HubspotInstallQueryDto } from '@gitroom/nestjs-libraries/dtos/oauth/hubspot-install.dto';
-import { extractBasicCredentials } from '@gitroom/nestjs-libraries/chat/oauth-types';
-import { McpRelayService } from '@gitroom/nestjs-libraries/chat/mcp.relay.service';
 import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
+
+// RFC 6749 client_secret_basic credentials used by standard OAuth clients.
+function extractBasicCredentials(authHeader?: string): { clientId: string; clientSecret: string } | undefined {
+  if (!authHeader || !authHeader.toLowerCase().startsWith('basic ')) return undefined;
+  try {
+    const decoded = Buffer.from(authHeader.slice(6).trim(), 'base64').toString('utf8');
+    const separator = decoded.indexOf(':');
+    if (separator <= 0) return undefined;
+    return {
+      clientId: decodeURIComponent(decoded.slice(0, separator)),
+      clientSecret: decodeURIComponent(decoded.slice(separator + 1)),
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 @ApiTags('OAuth')
 @Controller('/oauth')
 export class OAuthController {
   constructor(
-    private _oauthService: OAuthService,
-    private _mcpRelayService: McpRelayService
+    private _oauthService: OAuthService
   ) {}
-
-  // Dynamic Client Registration (RFC 7591), used by MCP clients like Claude
-  @Post('/register')
-  @HttpCode(201)
-  async register(@Body() body: RegisterClientDto) {
-    return this._oauthService.registerDynamicClient(body);
-  }
 
   @Get('/authorize')
   async authorize(@Query() query: AuthorizeOAuthQueryDto) {
@@ -54,11 +58,6 @@ export class OAuthController {
         codeChallenge: query.code_challenge,
         codeChallengeMethod: query.code_challenge_method,
       }
-    );
-
-    const selfHosted = this._oauthService.allowsSelfHosted(
-      app,
-      query.resource
     );
 
     return {
@@ -72,57 +71,7 @@ export class OAuthController {
         redirectUrl: app.redirectUrl,
       },
       state: query.state,
-      selfHosted,
-      selfHostedEmail:
-        selfHosted && this._oauthService.selfHostedRequiresEmail(app),
     };
-  }
-
-  // Public (the person may have no account here) and capped per client,
-  // since every attempt sends requests to the instance
-  @UseGuards(ThrottlerRealIpGuard)
-  @Throttle({ default: { limit: 30, ttl: 3600000 } })
-  @Post('/authorize/self-hosted')
-  async authorizeSelfHosted(@Body() body: AuthorizeSelfHostedDto) {
-    const app = await this._oauthService.validateAuthorizationRequest(
-      body.client_id,
-      {
-        redirectUri: body.redirect_uri,
-        codeChallenge: body.code_challenge,
-        codeChallengeMethod: body.code_challenge_method,
-      }
-    );
-
-    const email = body.email?.trim();
-    this._oauthService.validateSelfHostedRequest(app, {
-      resource: body.resource,
-      email,
-    });
-
-    const instance = await this._mcpRelayService.connect(
-      body.instance_url,
-      body.api_key
-    );
-
-    const code = await this._oauthService.createSelfHostedAuthorizationCode(
-      app.id,
-      { ...instance, email },
-      this._oauthService.pkceBinding(app, {
-        codeChallenge: body.code_challenge,
-        codeChallengeMethod: body.code_challenge_method,
-        redirectUri: body.redirect_uri,
-      })
-    );
-
-    // Same redirect as an approved cloud authorization
-    const redirectUrl = new URL(
-      app.dynamic ? body.redirect_uri! : app.redirectUrl
-    );
-    redirectUrl.searchParams.set('code', code);
-    if (body.state) {
-      redirectUrl.searchParams.set('state', body.state);
-    }
-    return { redirect: redirectUrl.toString() };
   }
 
   @Post('/token')
@@ -171,16 +120,6 @@ export class OAuthController {
       body.code_verifier,
       body.redirect_uri
     );
-  }
-
-  @Get('/userinfo')
-  async userinfo(@Headers('authorization') authorization?: string) {
-    return this._oauthService.getUserInfo(authorization);
-  }
-
-  @Post('/userinfo')
-  async userinfoPost(@Headers('authorization') authorization?: string) {
-    return this._oauthService.getUserInfo(authorization);
   }
 
   // Public (HubSpot sends the person here after they install the HubSpot app)

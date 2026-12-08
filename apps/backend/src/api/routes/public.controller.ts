@@ -18,7 +18,6 @@ import { RealIP } from 'nestjs-real-ip';
 import { UserAgent } from '@gitroom/nestjs-libraries/user/user.agent';
 import { TrackEnum } from '@gitroom/nestjs-libraries/user/track.enum';
 import { Request, Response } from 'express';
-import { AgentGraphInsertService } from '@gitroom/nestjs-libraries/agent/agent.graph.insert.service';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { pricing } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/pricing';
@@ -41,24 +40,11 @@ export class PublicController {
   private storage = UploadFactory.createStorage();
   constructor(
     private _trackService: TrackService,
-    private _agentGraphInsertService: AgentGraphInsertService,
     private _postsService: PostsService,
     private _subscriptionService: SubscriptionService,
     private _automationService: AutomationService,
     private _usersService: UsersService
   ) {}
-  @Post('/agent')
-  async createAgent(@Body() body: { text: string; apiKey: string }) {
-    if (
-      !body.apiKey ||
-      !process.env.AGENT_API_KEY ||
-      body.apiKey !== process.env.AGENT_API_KEY
-    ) {
-      return;
-    }
-    return this._agentGraphInsertService.newPost(body.text);
-  }
-
   // The platform checks the callback when its webhooks are subscribed
   @Get('/automations/:platform')
   async verifyAutomationWebhook(
