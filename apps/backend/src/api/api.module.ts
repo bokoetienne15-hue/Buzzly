@@ -17,10 +17,6 @@ import { SettingsController } from '@gitroom/backend/api/routes/settings.control
 import { PostsController } from '@gitroom/backend/api/routes/posts.controller';
 import { MediaController } from '@gitroom/backend/api/routes/media.controller';
 import { ClippingController } from '@gitroom/backend/api/routes/clipping.controller';
-import { MediaWidgetController } from '@gitroom/backend/api/routes/media.widget.controller';
-import { UploadWidgetAuthMiddleware } from '@gitroom/backend/services/auth/upload.widget.auth.middleware';
-import { ClippingWidgetController } from '@gitroom/backend/api/routes/clipping.widget.controller';
-import { ClippingWidgetAuthMiddleware } from '@gitroom/backend/services/auth/clipping.widget.auth.middleware';
 import { UploadModule } from '@gitroom/nestjs-libraries/upload/upload.module';
 import { BillingController } from '@gitroom/backend/api/routes/billing.controller';
 import { NotificationsController } from '@gitroom/backend/api/routes/notifications.controller';
@@ -81,27 +77,18 @@ const authenticatedController = [
 ];
 @Module({
   imports: [UploadModule],
-  controllers: process.env.MCP_ONLY
-    ? [
-        RootController,
-        OAuthController,
-        MediaWidgetController,
-        ClippingWidgetController,
-      ]
-    : [
-        RootController,
-        PaymentController,
-        StripeController,
-        AuthController,
-        PublicController,
-        MonitorController,
-        EnterpriseController,
-        NoAuthIntegrationsController,
-        OAuthController,
-        MediaWidgetController,
-        ClippingWidgetController,
-        ...authenticatedController,
-      ],
+  controllers: [
+    RootController,
+    PaymentController,
+    StripeController,
+    AuthController,
+    PublicController,
+    MonitorController,
+    EnterpriseController,
+    NoAuthIntegrationsController,
+    OAuthController,
+    ...authenticatedController,
+  ],
   providers: [
     AuthService,
     StripeService,
@@ -111,7 +98,6 @@ const authenticatedController = [
     OpenaiService,
     ExtractContentService,
     AuthMiddleware,
-    UploadWidgetAuthMiddleware,
     PoliciesGuard,
     PermissionsService,
     CodesService,
@@ -133,9 +119,5 @@ const authenticatedController = [
 export class ApiModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer.apply(AuthMiddleware).forRoutes(...authenticatedController);
-    consumer.apply(UploadWidgetAuthMiddleware).forRoutes(MediaWidgetController);
-    consumer
-      .apply(ClippingWidgetAuthMiddleware)
-      .forRoutes(ClippingWidgetController);
   }
 }
