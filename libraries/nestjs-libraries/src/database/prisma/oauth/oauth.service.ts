@@ -8,14 +8,8 @@ import { createHash } from 'crypto';
 import { OAuthApp } from '@prisma/client';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 
-const openAiOAuthClientId = () =>
-  process.env.OPENAI_OAUTH_CLIENT_ID?.trim();
-
-const enableOidcEmailClaims = () => Boolean(openAiOAuthClientId());
-
-// The static app HubSpot agents connect with (created under Settings >
-// Developers). HubSpot's MCP connector sends no client secret and requires a
-// refresh token, see isPublicClient and refreshFields
+// The static OAuth client used by the HubSpot integration. It authenticates
+// with PKCE and requires a refresh token, see isPublicClient and refreshFields
 const hubspotOAuthClientId = () =>
   process.env.HUBSPOT_OAUTH_CLIENT_ID?.trim();
 
@@ -150,27 +144,8 @@ export class OAuthService {
     return { clientSecret: newSecret };
   }
 
-  // Email claims (openid/email scope + userinfo) go to the static ChatGPT app
-  // and to dynamically registered clients whose web callbacks all live on a
-  // verified domain (DCR_VERIFIED_DOMAINS). Everything else, including every
-  // dynamic client on a self-hosted install with no verified domains, only
-  // gets the mcp scopes
-  private allowsEmailClaims(app: Pick<OAuthApp, 'clientId'>) {
-    if (!enableOidcEmailClaims()) {
-      return false;
-    }
-    if (app.clientId === openAiOAuthClientId()) {
-      return true;
-    }
-    return false;
-  }
-
-  private grantedScope(app: Pick<OAuthApp, 'clientId'>) {
-    return [
-      ...(this.allowsEmailClaims(app) ? ['openid', 'email'] : []),
-      'api:read',
-      'api:write',
-    ].join(' ');
+  private grantedScope(_app: Pick<OAuthApp, 'clientId'>) {
+    return 'api:read api:write';
   }
 
   async validateAuthorizationRequest(
@@ -226,8 +201,8 @@ export class OAuthService {
   }
 
   // Clients that authenticate with PKCE instead of a client secret: dynamic
-  // registrations with token_endpoint_auth_method=none, and HubSpot, whose
-  // MCP connector only takes a client id
+  // registrations with token_endpoint_auth_method=none, and HubSpot's public
+  // OAuth client.
   private isPublicClient(
     app: Pick<OAuthApp, 'clientId' | 'dynamic' | 'tokenEndpointAuthMethod'>
   ) {
@@ -515,52 +490,6 @@ export class OAuthService {
   async getOrgByOAuthToken(token: string) {
     const encrypted = AuthService.fixedEncryption(token);
     return this._oauthRepository.findByAccessToken(encrypted);
-  }
-
-  async getUserInfo(authorization?: string) {
-    if (!enableOidcEmailClaims()) {
-      throw new HttpException(
-        {
-          error: 'not_found',
-          error_description: 'OIDC email claims are not enabled',
-        },
-        HttpStatus.NOT_FOUND
-      );
-    }
-
-    const token = authorization?.match(/^Bearer\\s+(.+)$/i)?.[1]?.trim();
-    if (!token) {
-      throw new HttpException(
-        { error: 'invalid_token', error_description: 'Bearer token required' },
-        HttpStatus.UNAUTHORIZED
-      );
-    }
-
-    const authorizationRecord = await this.getOrgByOAuthToken(token);
-    if (!authorizationRecord) {
-      throw new HttpException(
-        { error: 'invalid_token', error_description: 'Token is invalid or revoked' },
-        HttpStatus.UNAUTHORIZED
-      );
-    }
-
-    if (!this.allowsEmailClaims(authorizationRecord.oauthApp)) {
-      throw new HttpException(
-        {
-          error: 'insufficient_scope',
-          error_description:
-            'This OAuth client is not authorized to access email claims',
-        },
-        HttpStatus.FORBIDDEN
-      );
-    }
-
-    const { user } = authorizationRecord;
-    return {
-      sub: user.id,
-      email: user.email,
-      email_verified: user.activated,
-    };
   }
 
   async getApprovedApps(userId: string) {
