@@ -35,15 +35,25 @@ jobs:
           version: 10.6.1
           run_install: false
 
+      - name: Verify Cloudflare credentials
+        shell: bash
+        run: |
+          missing=0
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::Missing or empty repository secret: CLOUDFLARE_API_TOKEN"
+            missing=1
+          fi
+          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Missing or empty repository secret: CLOUDFLARE_ACCOUNT_ID"
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Both Cloudflare credentials are present."
+
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
 
       - name: Build and deploy to Cloudflare
-        if: env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != ''
         run: pnpm --filter postiz-frontend run cf:deploy
-
-      - name: Validate build until Cloudflare credentials are configured
-        if: env.CLOUDFLARE_API_TOKEN == '' || env.CLOUDFLARE_ACCOUNT_ID == ''
-        run: |
-          echo "Cloudflare deployment skipped: add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as GitHub Actions repository secrets."
-          pnpm --filter postiz-frontend run cf:build
