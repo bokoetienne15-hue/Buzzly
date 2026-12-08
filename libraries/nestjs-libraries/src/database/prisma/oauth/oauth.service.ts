@@ -165,6 +165,14 @@ export class OAuthService {
     return false;
   }
 
+  private grantedScope(app: Pick<OAuthApp, 'clientId'>) {
+    return [
+      ...(this.allowsEmailClaims(app) ? ['openid', 'email'] : []),
+      'api:read',
+      'api:write',
+    ].join(' ');
+  }
+
   async validateAuthorizationRequest(
     clientId: string,
     options?: {
